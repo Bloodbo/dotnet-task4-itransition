@@ -1,0 +1,337 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>Игра Камень-Ножницы-Бумага</title>
+	<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+	<style>
+		.moves-grid {
+			display: grid;
+			grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+			gap: 10px;
+			margin-top: 15px;
+		}
+
+		.move-btn {
+			padding: 15px 10px;
+			font-size: 16px;
+			cursor: pointer;
+		}
+
+		.hash-box {
+			font-family: monospace;
+			font-size: 13px;
+			word-break: break-all;
+			background: #f4f4f4;
+			padding: 10px;
+			border: 1px solid #ccc;
+			border-radius: 4px;
+		}
+
+		.move-item {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			padding: 6px;
+			margin-bottom: 6px;
+			border: 1px solid #ccc;
+			border-radius: 4px;
+			background: #fafafa;
+			cursor: grab;
+		}
+
+			.move-item input {
+				margin: 0;
+				flex: 1;
+			}
+
+			.move-item button {
+				width: auto;
+				margin: 0;
+				padding: 4px 10px;
+			}
+
+		.status-win {
+			color: green;
+			font-weight: bold;
+		}
+
+		.status-lose {
+			color: red;
+			font-weight: bold;
+		}
+
+		.status-draw {
+			color: #b58900;
+			font-weight: bold;
+		}
+
+		.hidden {
+			display: none;
+		}
+	</style>
+</head>
+<body>
+	<main class="container">
+		<header>
+			<h2>Камень / Ножницы / Бумага</h2>
+			<div>
+				<button id="newRoundBtn">Новый раунд</button>
+				<button id="settingsBtn" class="secondary">Настройки ходов</button>
+			</div>
+		</header>
+
+		<article>
+			<h4>Хеш хода компьютера (HMAC)</h4>
+			<p>До вашего хода компьютер уже зафиксировал свой ход в этом хеше.</p>
+			<div id="hmacDisplay" class="hash-box">Нажмите "Новый раунд"</div>
+		</article>
+
+		<article>
+			<h4>Выберите ход</h4>
+			<p id="movesInfo"></p>
+			<div id="movesContainer" class="moves-grid"></div>
+		</article>
+
+		<article id="resultBlock" class="hidden">
+			<h4>Результат</h4>
+			<p id="resultText"></p>
+			<p><strong>Ход компьютера:</strong> <span id="compMoveText"></span></p>
+			<p><strong>Ключ (hex):</strong></p>
+			<div id="keyDisplay" class="hash-box"></div>
+			<p id="hmacCheckText"></p>
+		</article>
+	</main>
+
+	<dialog id="settingsDialog">
+		<article>
+			<header>
+				<button aria-label="Close" rel="prev" id="closeSettingsBtn"></button>
+				<h4>Настройки ходов</h4>
+			</header>
+			<p>Порядок ходов определяет, кто кого бьет. Перетаскивайте элементы, чтобы изменить порядок. Количество ходов должно быть нечетным (минимум 3).</p>
+			<p id="settingsWarning" class="status-draw hidden"></p>
+			<div id="settingsList"></div>
+			<button id="addMoveBtn">Добавить ход</button>
+		</article>
+	</dialog>
+
+	<script>let moves = [];
+    let currentHmac = null;
+    let roundStarted = false;
+    let draggedName = null;
+
+    const hmacDisplay = document.getElementById('hmacDisplay');
+    const movesContainer = document.getElementById('movesContainer');
+    const movesInfo = document.getElementById('movesInfo');
+    const resultBlock = document.getElementById('resultBlock');
+    const resultText = document.getElementById('resultText');
+    const compMoveText = document.getElementById('compMoveText');
+    const keyDisplay = document.getElementById('keyDisplay');
+    const hmacCheckText = document.getElementById('hmacCheckText');
+
+    const settingsDialog = document.getElementById('settingsDialog');
+    const settingsList = document.getElementById('settingsList');
+    const settingsWarning = document.getElementById('settingsWarning');
+
+    async function getMoves() {
+        const res = await fetch('/api/moves');
+        const data = await res.json();
+        moves = data.moves;
+        render();
+    }
+
+    function render() {
+        const isOdd = moves.length % 2 !== 0;
+        movesInfo.textContent = 'Текущие ходы (' + moves.length + '): ' + moves.join(', ') +
+            (isOdd ? '' : '. Сейчас четное число ходов, нужно нечетное.');
+
+        movesContainer.innerHTML = '';
+        for (let i = 0; i < moves.length; i++) {
+            const btn = document.createElement('button');
+            btn.className = 'move-btn';
+            btn.textContent = moves[i];
+            btn.disabled = !roundStarted;
+            btn.onclick = function() { play(moves[i]); };
+            movesContainer.appendChild(btn);
+        }
+        renderSettings();
+    }
+
+    function renderSettings() {
+        if (moves.length % 2 === 0) {
+            settingsWarning.classList.remove('hidden');
+            settingsWarning.textContent = 'Сейчас ' + moves.length + ' ходов (четное). Добавьте или удалите один.';
+        } else {
+            settingsWarning.classList.add('hidden');
+        }
+
+        settingsList.innerHTML = '';
+        for (let i = 0; i < moves.length; i++) {
+            const name = moves[i];
+            const row = document.createElement('div');
+            row.className = 'move-item';
+            row.draggable = true;
+
+            const input = document.createElement('input');
+            input.value = name;
+            input.onchange = function() { renameMove(name, input.value); };
+
+            const delBtn = document.createElement('button');
+            delBtn.className = 'secondary';
+            delBtn.textContent = 'Удалить';
+            delBtn.disabled = moves.length <= 3;
+            delBtn.onclick = function() { removeMove(name); };
+
+            row.appendChild(input);
+            row.appendChild(delBtn);
+
+            row.ondragstart = function(e) {
+                draggedName = name;
+            };
+            row.ondragover = function(e) {
+                e.preventDefault();
+            };
+            row.ondrop = function(e) {
+                e.preventDefault();
+                if (!draggedName || draggedName === name) return;
+                const copy = moves.slice();
+                const from = copy.indexOf(draggedName);
+                const to = copy.indexOf(name);
+                copy.splice(from, 1);
+                copy.splice(to, 0, draggedName);
+                reorderMoves(copy);
+            };
+
+            settingsList.appendChild(row);
+        }
+    }
+
+    async function startRound() {
+        const res = await fetch('/api/game/start', { method: 'POST' });
+        if (!res.ok) {
+            alert(await res.text());
+            return;
+        }
+        const data = await res.json();
+        moves = data.moves;
+        currentHmac = data.hmac;
+        roundStarted = true;
+        hmacDisplay.textContent = currentHmac;
+        resultBlock.classList.add('hidden');
+        render();
+    }
+
+    async function play(userMove) {
+        const res = await fetch('/api/game/play', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ userMove: userMove })
+        });
+        if (!res.ok) {
+            alert(await res.text());
+            return;
+        }
+        const data = await res.json();
+        roundStarted = false;
+        render();
+
+        resultBlock.classList.remove('hidden');
+        resultText.textContent = 'Ваш ход: ' + data.userMove + ' | Результат: ' + data.result;
+        resultText.className = data.result === 'Win' ? 'status-win' : data.result === 'Lose' ? 'status-lose' : 'status-draw';
+        compMoveText.textContent = data.compMove;
+        keyDisplay.textContent = data.key;
+
+        const isValid = await checkHmac(data.key, data.compMove, data.hmac);
+        hmacCheckText.textContent = isValid ? 'HMAC совпадает: компьютер не менял ход.' : 'HMAC не совпадает.';
+    }
+
+    function hexToBytes(hex) {
+        const arr = new Uint8Array(hex.length / 2);
+        for (let i = 0; i < arr.length; i++) {
+            arr[i] = parseInt(hex.substr(i * 2, 2), 16);
+        }
+        return arr;
+    }
+
+    async function checkHmac(keyHex, compMove, expectedHex) {
+        const keyBytes = hexToBytes(keyHex);
+        const key = await crypto.subtle.importKey(
+            'raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+        );
+        const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(compMove));
+        const bytes = new Uint8Array(sig);
+        let hex = '';
+        for (let i = 0; i < bytes.length; i++) {
+            hex += bytes[i].toString(16).padStart(2, '0');
+        }
+        return hex === expectedHex.toLowerCase();
+    }
+
+    async function addMove() {
+        await fetch('/api/moves/add', { method: 'POST' });
+        await getMoves();
+        resetRound();
+    }
+
+    async function removeMove(name) {
+        const res = await fetch('/api/moves/remove', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: name })
+        });
+        if (!res.ok) {
+            alert(await res.text());
+            return;
+        }
+        await getMoves();
+        resetRound();
+    }
+
+    async function renameMove(oldName, newName) {
+        if (!newName.trim() || newName.trim() === oldName) return;
+        const res = await fetch('/api/moves/rename', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ oldName: oldName, newName: newName.trim() })
+        });
+        if (!res.ok) {
+            alert(await res.text());
+            await getMoves();
+            return;
+        }
+        await getMoves();
+        resetRound();
+    }
+
+    async function reorderMoves(newOrder) {
+        const res = await fetch('/api/moves/reorder', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ moves: newOrder })
+        });
+        if (!res.ok) {
+            alert(await res.text());
+            return;
+        }
+        await getMoves();
+        resetRound();
+    }
+
+    function resetRound() {
+        roundStarted = false;
+        currentHmac = null;
+        hmacDisplay.textContent = 'Нажмите "Новый раунд"';
+        resultBlock.classList.add('hidden');
+        render();
+    }
+
+    document.getElementById('newRoundBtn').onclick = startRound;
+    document.getElementById('settingsBtn').onclick = function() { settingsDialog.showModal(); };
+    document.getElementById('closeSettingsBtn').onclick = function() { settingsDialog.close(); };
+    document.getElementById('addMoveBtn').onclick = addMove;
+
+    getMoves();</script>
+</body>
+</html>

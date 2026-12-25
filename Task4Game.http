@@ -1,0 +1,6 @@
+@Task4Game_HostAddress = http://localhost:5287
+
+GET {{Task4Game_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
